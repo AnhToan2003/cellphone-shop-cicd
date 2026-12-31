@@ -120,7 +120,12 @@ const runSeed = async () => {
       password: "Customer123!",
     });
 
-    await Product.create(seedProducts);
+    await Product.create(
+      seedProducts.map((item) => ({
+        ...item,
+        imageUrl: item.imageUrl || item.images?.[0] || "",
+      }))
+    );
 
     console.log("Seed completed.");
     console.log("Admin credentials:");

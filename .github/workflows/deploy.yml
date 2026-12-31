@@ -186,12 +186,12 @@ jobs:
           echo "===== FRONTEND RESPONSE ====="
           curl --fail --silent --show-error \
             --retry 12 --retry-delay 5 --retry-connrefused \
-            http://127.0.0.1:8080/
+            http://127.0.0.1:8082/
 
           echo "===== BACKEND HEALTH CHECK ====="
           curl --fail --silent --show-error \
             --retry 12 --retry-delay 5 --retry-connrefused \
-            http://127.0.0.1:8080/api/health
+            http://127.0.0.1:8082/api/health
 
           echo
           echo "DEPLOYMENT VERIFIED SUCCESSFULLY"
