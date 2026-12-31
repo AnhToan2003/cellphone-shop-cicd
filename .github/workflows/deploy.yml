@@ -1,0 +1,199 @@
+
+name: Deploy Cellphone Shop
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy to Ubuntu Server
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      # 1. Get source code from GitHub
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      # 2. Configure SSH connection
+      - name: Setup SSH
+        shell: bash
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          printf '%s\n' "$SERVER_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+
+          ssh-keyscan -p "$SERVER_PORT" -H "$SERVER_HOST" \
+            >> ~/.ssh/known_hosts
+
+          chmod 600 ~/.ssh/known_hosts
+
+      # 3. Check server prerequisites
+      - name: Check Ubuntu Server
+        shell: bash
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+        run: |
+          ssh -p "$SERVER_PORT" \
+            "$SERVER_USER@$SERVER_HOST" \
+            "docker --version &&
+             docker compose version &&
+             command -v curl &&
+             mkdir -p /opt/cellphone-shop-cicd &&
+             test -f /opt/cellphone-shop-cicd/server/.env"
+
+      # 4. Package source code
+      - name: Package source code
+        shell: bash
+        run: |
+          tar -czf "$RUNNER_TEMP/deploy.tar.gz" \
+            --exclude='./.git' \
+            --exclude='./.github' \
+            --exclude='./.env' \
+            --exclude='./client/.env' \
+            --exclude='./server/.env' \
+            --exclude='*/.env' \
+            --exclude='*/node_modules' \
+            --exclude='./node_modules' \
+            --exclude='./client/dist' \
+            --exclude='./server/dist' \
+            -C "$GITHUB_WORKSPACE" .
+
+      # 5. Upload source code
+      - name: Upload source code
+        shell: bash
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+        run: |
+          scp -P "$SERVER_PORT" \
+            "$RUNNER_TEMP/deploy.tar.gz" \
+            "$SERVER_USER@$SERVER_HOST:/tmp/cellphone-shop-cicd.tar.gz"
+
+      # 6. Deploy application
+      - name: Deploy Docker Compose
+        shell: bash
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+        run: |
+          ssh -p "$SERVER_PORT" \
+            "$SERVER_USER@$SERVER_HOST" 'bash -s' <<'REMOTE'
+
+          set -euo pipefail
+
+          APP_DIR="/opt/cellphone-shop-cicd"
+          ARCHIVE="/tmp/cellphone-shop-cicd.tar.gz"
+
+          mkdir -p "$APP_DIR"
+
+          tar -xzf "$ARCHIVE" -C "$APP_DIR"
+          rm -f "$ARCHIVE"
+
+          cd "$APP_DIR"
+
+          # Preserve server environment configuration
+          if [ ! -f server/.env ]; then
+            echo "ERROR: server/.env is missing."
+            exit 1
+          fi
+
+          # Validate Compose configuration
+          docker compose config -q
+
+          # Build and deploy application
+          docker compose up -d --build --remove-orphans
+
+          echo "Waiting for containers to become healthy..."
+
+          # Wait for all three services
+          for attempt in $(seq 1 36); do
+            ALL_HEALTHY=true
+
+            for service in mongodb backend frontend; do
+              CONTAINER_ID="$(docker compose ps -q "$service")"
+
+              if [ -z "$CONTAINER_ID" ]; then
+                ALL_HEALTHY=false
+                continue
+              fi
+
+              STATE="$(docker inspect -f '{{.State.Status}}' "$CONTAINER_ID")"
+
+              HEALTH="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$CONTAINER_ID")"
+
+              if [ "$STATE" != "running" ] || [ "$HEALTH" != "healthy" ]; then
+                ALL_HEALTHY=false
+              fi
+
+              echo "$service: $STATE / $HEALTH"
+            done
+
+            if [ "$ALL_HEALTHY" = true ]; then
+              break
+            fi
+
+            sleep 5
+          done
+
+          if [ "$ALL_HEALTHY" != true ]; then
+            echo "ERROR: Containers did not become healthy."
+            docker compose ps
+            docker compose logs --tail=50
+            exit 1
+          fi
+
+          REMOTE
+
+      # 7. Verify deployment
+      - name: Verify deployment
+        shell: bash
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+        run: |
+          ssh -p "$SERVER_PORT" \
+            "$SERVER_USER@$SERVER_HOST" 'bash -s' <<'REMOTE'
+
+          set -euo pipefail
+
+          cd /opt/cellphone-shop-cicd
+
+          echo "===== CONTAINER STATUS ====="
+          docker compose ps
+
+          echo "===== APPLICATION LOGS ====="
+          docker compose logs --tail=30
+
+          echo "===== FRONTEND RESPONSE ====="
+          curl --fail --silent --show-error \
+            --retry 12 --retry-delay 5 --retry-connrefused \
+            http://127.0.0.1:8080/
+
+          echo "===== BACKEND HEALTH CHECK ====="
+          curl --fail --silent --show-error \
+            --retry 12 --retry-delay 5 --retry-connrefused \
+            http://127.0.0.1:8080/api/health
+
+          echo
+          echo "DEPLOYMENT VERIFIED SUCCESSFULLY"
+
+          REMOTE
