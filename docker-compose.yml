@@ -71,3 +71,9 @@
 volumes:
   mongodb_data:
   uploads_data:
+networks:
+  default:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.254.200.0/28
