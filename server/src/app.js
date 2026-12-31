@@ -1,0 +1,216 @@
+// server/src/app.js
+import fs from "fs";
+// no side-effect dotenv import; use config with explicit path
+import path from "path";
+import { fileURLToPath } from "url";
+import dotenv from "dotenv";
+import express from "express";
+import helmet from "helmet";
+import morgan from "morgan";
+import cors from "cors"; // ⭐ THÊM: cho phép frontend gọi API khi dev khác port
+
+import authRoutes from "./routes/auth.routes.js";
+import productRoutes from "./routes/product.routes.js";
+import orderRoutes from "./routes/order.routes.js";
+import adminRoutes from "./routes/admin.routes.js";
+import bannerRoutes from "./routes/banner.routes.js";
+import homeCategoryRoutes from "./routes/homeCategory.routes.js";
+import brandRoutes from "./routes/brand.routes.js";
+import categoryRoutes from "./routes/category.routes.js";
+import spotlightRoutes from "./routes/spotlight.routes.js";
+import { publicBasePath, uploadsBasePath } from "./middleware/upload.js";
+import { errorHandler, notFoundHandler } from "./middleware/error.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+dotenv.config({ path: path.resolve(__dirname, "../.env") });
+
+const clientDistPath = path.resolve(__dirname, "../../client/dist");
+const indexHtmlPath = path.join(clientDistPath, "index.html");
+const publicRoot = publicBasePath;
+const uploadsRoot = uploadsBasePath;
+
+const parseOrigins = (raw = "") =>
+  raw
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+
+const matchesOrigin = (origin, allowed) => {
+  if (!allowed || !origin) return !origin;
+  if (allowed === "*") return true;
+  if (allowed.startsWith("*.")) {
+    const domain = allowed.slice(1);
+    return origin.endsWith(domain);
+  }
+  return origin === allowed;
+};
+
+const serverPort = Number(process.env.PORT) || 5000;
+const isProduction = process.env.NODE_ENV === "production";
+const envOriginSource = process.env.CLIENT_URLS || process.env.CLIENT_URL || "";
+const envOrigins = parseOrigins(envOriginSource);
+const deploymentOrigin = process.env.VERCEL_URL
+  ? `https://${process.env.VERCEL_URL}`
+  : "";
+
+const productionOrigins = [
+  deploymentOrigin,
+  "https://anhtoanbui.io.vn",
+  "http://anhtoanbui.io.vn",
+  "https://www.anhtoanbui.io.vn",
+  "http://www.anhtoanbui.io.vn",
+  "https://atstore.vercel.app",
+  "http://atstore.vercel.app",
+  "https://ngoctrietstore.vercel.app",
+  "http://ngoctrietstore.vercel.app",
+].filter(Boolean);
+
+const fallbackOrigins = isProduction
+  ? productionOrigins
+  : [
+      process.env.CLIENT_URL,
+      `http://localhost:${serverPort}`,
+      `http://127.0.0.1:${serverPort}`,
+      "http://localhost:5173",
+      "http://localhost:5174",
+      "http://127.0.0.1:5173",
+      "http://127.0.0.1:5174",
+      "https://anhtoanbui.io.vn",
+      "https://www.anhtoanbui.io.vn",
+      "https://atstore.vercel.app",
+      "https://ngoctrietstore.vercel.app",
+    ];
+const allowedOrigins = Array.from(new Set([...envOrigins, ...fallbackOrigins].filter(Boolean)));
+if (allowedOrigins.length === 0 && !isProduction) {
+  allowedOrigins.push(`http://localhost:${serverPort}`);
+}
+
+const isAllowedOrigin = (origin = "") => {
+  if (!origin) return true;
+  try {
+    const parsed = new URL(origin);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "anhtoanbui.io.vn" ||
+      host.endsWith(".anhtoanbui.io.vn") ||
+      host === "atstore.vercel.app" ||
+      host === "ngoctrietstore.vercel.app" ||
+      host.endsWith(".vercel.app") ||
+      host.endsWith("atstore.vn") ||
+      host.endsWith("atstore.com") ||
+      host.endsWith("ngoctrietstore.vn") ||
+      host.endsWith("ngoctrietstore.com")
+    ) {
+      return true;
+    }
+  } catch {
+    // invalid URL format, fall back to string matching
+  }
+  return allowedOrigins.some((allowed) => matchesOrigin(origin, allowed));
+};
+
+const corsOptions = {
+  origin: (origin, callback) => {
+    if (isAllowedOrigin(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error(`Origin ${origin} not allowed by CORS`));
+  },
+  credentials: true,
+};
+
+export const createServer = () => {
+  const app = express();
+  app.set("trust proxy", 1);
+
+  app.use(cors(corsOptions));
+
+  app.use(helmet({
+    crossOriginEmbedderPolicy: false,
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+    hsts: isProduction
+      ? { maxAge: 63072000, includeSubDomains: true, preload: true }
+      : false,
+    contentSecurityPolicy: {
+      useDefaults: true,
+      directives: {
+        "default-src": ["'self'"],
+        "img-src": ["'self'", "data:", "blob:", "https:"],
+        "style-src": ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+        "font-src": ["'self'", "data:", "https://fonts.gstatic.com"],
+        "script-src": isProduction
+          ? ["'self'"]
+          : ["'self'", "'unsafe-inline'", "'unsafe-eval'"],
+        "connect-src": isProduction
+          ? ["'self'", "https:"]
+          : ["'self'", "http://localhost:5000", "https:", "ws://localhost:5173"],
+        "frame-src": ["'self'"],
+        ...(isProduction ? { "upgrade-insecure-requests": [] } : {}),
+      },
+    },
+  }));
+
+  app.use(express.json({ limit: "5mb" }));
+  app.use(express.urlencoded({ extended: true }));
+  if (process.env.NODE_ENV !== "test") app.use(morgan("dev"));
+
+  // APIs
+  app.get("/api/health", (req, res) => res.json({ success: true, app: "AT Store", status: "ok", timestamp: new Date().toISOString() }));
+  app.use("/api/auth", authRoutes);
+  app.use("/api/products", productRoutes);
+  app.use("/api/orders", orderRoutes);
+  app.use("/api/admin", adminRoutes);
+  app.use("/api/banners", bannerRoutes);
+  app.use("/api/home-categories", homeCategoryRoutes);
+  app.use("/api/brands", brandRoutes);
+  app.use("/api/categories", categoryRoutes);
+  app.use("/api/spotlight", spotlightRoutes);
+
+  // Demo banner JSON (giữ hoặc bỏ tùy bạn)
+  app.get("/api/banner", (req, res) => {
+    res.json({
+      sentence: "Welcome to AT Store",
+      image: "/uploads/banners/hero-iphone-16-pro-max.png",
+    });
+  });
+
+  if (process.env.VERCEL !== "1") {
+    app.use(express.static(publicRoot));
+    app.use("/uploads", express.static(uploadsRoot));
+    app.use(express.static(clientDistPath));
+
+    app.get("/uploads/*", (req, res) => {
+      const rel = req.path.replace(/^\/uploads\//, "");
+      if (rel.toLowerCase().endsWith(".webp")) {
+        const safeBase = path.resolve(uploadsRoot);
+        const stem = rel.slice(0, -5);
+        for (const ext of [".png", ".jpg", ".jpeg"]) {
+          const candidate = path.resolve(safeBase, `${stem}${ext}`);
+          if (candidate.startsWith(`${safeBase}${path.sep}`) && fs.existsSync(candidate)) {
+            return res.sendFile(candidate);
+          }
+        }
+      }
+      return res.status(404).json({ success: false, message: "Upload not found" });
+    });
+
+    app.get("*", (req, res, next) => {
+      if (req.path.startsWith("/api/")) return next();
+      if (!fs.existsSync(indexHtmlPath)) {
+        return res.status(503).send("Client build not found. Run `npm run build` first.");
+      }
+      return res.sendFile(indexHtmlPath, (err) => err && next(err));
+    });
+  }
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+  return app;
+};
+
+export const app = createServer();
+
+export default app;
